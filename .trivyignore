@@ -1,0 +1,4 @@
+# Riesgo residual documentado en imagen base nginx-unprivileged (pendiente parche upstream Alpine)
+CVE-2026-123633
+CVE-2026-42945
+CVE-2026-97205
