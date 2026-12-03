@@ -1,0 +1,102 @@
+:root {
+  --bg: #f3f5f9;
+  --card: #ffffff;
+  --ink: #1b2430;
+  --muted: #5d6b7e;
+  --brand: #0b4f8a;
+  --brand-dark: #083a66;
+  --line: #dde3ec;
+  --ok: #1a7f4b;
+  --warn: #b26a00;
+  --bad: #b42318;
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif;
+  background: var(--bg);
+  color: var(--ink);
+  line-height: 1.45;
+}
+
+.topbar {
+  display: flex; flex-wrap: wrap; gap: 1rem;
+  align-items: center; justify-content: space-between;
+  padding: 0.9rem 1.5rem;
+  background: var(--brand-dark); color: #fff;
+}
+.brand { display: flex; align-items: center; gap: 0.8rem; }
+.brand h1 { margin: 0; font-size: 1.25rem; }
+.brand p { margin: 0; font-size: 0.8rem; opacity: 0.85; }
+.brand-mark {
+  display: grid; place-items: center; width: 2.6rem; height: 2.6rem;
+  border-radius: 10px; background: #fff; color: var(--brand-dark); font-weight: 800;
+}
+.session { display: flex; align-items: center; gap: 0.8rem; font-size: 0.9rem; }
+
+.container { flex: 1; width: 100%; max-width: 980px; margin: 0 auto; padding: 1.5rem 1rem; }
+.card {
+  background: var(--card); border: 1px solid var(--line);
+  border-radius: 12px; padding: 1.2rem; margin-bottom: 1rem;
+  box-shadow: 0 1px 2px rgba(16, 24, 40, 0.05);
+}
+.narrow { max-width: 420px; margin: 2rem auto; }
+.card h2 { margin-top: 0; }
+
+label { display: block; font-size: 0.85rem; font-weight: 600; margin: 0.8rem 0 0.25rem; }
+input, select {
+  width: 100%; padding: 0.6rem 0.7rem; font-size: 1rem;
+  border: 1px solid var(--line); border-radius: 8px; background: #fff; color: var(--ink);
+}
+input:focus, select:focus, .btn:focus-visible { outline: 3px solid #9ec5ee; outline-offset: 1px; }
+
+.btn {
+  display: inline-block; margin-top: 1rem; padding: 0.6rem 1.1rem;
+  font-size: 0.95rem; font-weight: 600; cursor: pointer;
+  border: 1px solid var(--brand); border-radius: 8px;
+  background: var(--brand); color: #fff;
+}
+.btn:hover { background: var(--brand-dark); }
+.btn:disabled { opacity: 0.6; cursor: not-allowed; }
+.btn-ghost { background: transparent; color: var(--brand); }
+.topbar .btn-ghost { color: #fff; border-color: #fff; margin: 0; }
+.topbar .btn-ghost:hover { background: rgba(255, 255, 255, 0.15); }
+.btn-ghost:hover { background: #e8f0f9; }
+
+.toolbar { display: flex; flex-wrap: wrap; gap: 1rem; align-items: flex-end; }
+.toolbar select { min-width: 14rem; }
+.toolbar .btn { margin-top: 0; }
+.node-info { margin-left: auto; font-size: 0.85rem; color: var(--muted); }
+
+.error { color: var(--bad); font-weight: 600; }
+.notice { padding: 0.6rem 0.9rem; border-radius: 8px; background: #e8f0f9; color: var(--brand-dark); }
+.notice.error { background: #fdecea; color: var(--bad); }
+.muted { margin: 0.15rem 0; color: var(--muted); font-size: 0.9rem; }
+
+.liq-head { display: flex; justify-content: space-between; align-items: center; gap: 1rem; }
+.liq-head h3 { margin: 0; }
+.badge { padding: 0.2rem 0.65rem; border-radius: 999px; font-size: 0.78rem; font-weight: 700; background: #eef1f6; }
+.badge-pagada { background: #e3f5ec; color: var(--ok); }
+.badge-autorizada { background: #e8f0f9; color: var(--brand); }
+.badge-pendiente { background: #fff3dc; color: var(--warn); }
+.badge-observada { background: #fdecea; color: var(--bad); }
+
+.totals { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 0.6rem; margin: 0.9rem 0; }
+.totals div { padding: 0.5rem 0.7rem; background: #f7f9fc; border-radius: 8px; }
+.totals dt { font-size: 0.75rem; color: var(--muted); }
+.totals dd { margin: 0; font-weight: 700; }
+.totals .highlight { background: #e8f0f9; }
+
+details summary { cursor: pointer; font-weight: 600; color: var(--brand); }
+.sub { width: 100%; margin-top: 0.7rem; border-collapse: collapse; font-size: 0.85rem; display: block; overflow-x: auto; }
+.sub th, .sub td { padding: 0.45rem 0.6rem; border-bottom: 1px solid var(--line); text-align: left; white-space: nowrap; }
+.sub th { background: #f7f9fc; }
+.sub .num { text-align: right; }
+
+.footer { padding: 1rem; text-align: center; color: var(--muted); }
+[hidden] { display: none !important; }
