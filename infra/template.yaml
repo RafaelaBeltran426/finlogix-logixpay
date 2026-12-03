@@ -1,5 +1,4 @@
-
-  AWSTemplateFormatVersion: '2010-09-09'
+AWSTemplateFormatVersion: '2010-09-09'
 Description: FinLogix Austral - LogixPay Multi-AZ (VPC, ALB, ASG, IAM, Secrets Manager, S3, CloudTrail)
 
 Parameters:
