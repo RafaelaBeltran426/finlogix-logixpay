@@ -1,4 +1,5 @@
-AWSTemplateFormatVersion: '2010-09-09'
+
+  AWSTemplateFormatVersion: '2010-09-09'
 Description: FinLogix Austral - LogixPay Multi-AZ (VPC, ALB, ASG, IAM, Secrets Manager, S3, CloudTrail)
 
 Parameters:
@@ -94,7 +95,7 @@ Resources:
       GroupDescription: Nodos de aplicacion - solo trafico desde el SG del ALB
       VpcId: !Ref Vpc
       SecurityGroupEgress:
-        - {IpProtocol: tcp, FromPort: 443, ToPort: 443, CidrIp: 0.0.0.0/0, Description: HTTPS saliente via NAT (ECR, Secrets Manager, SSM)}
+        - {IpProtocol: tcp, FromPort: 443, ToPort: 443, CidrIp: 0.0.0.0/0}
   AlbSg:
     Type: AWS::EC2::SecurityGroup
     Metadata:
@@ -372,4 +373,3 @@ Outputs:
     Value: !Ref JwtSecret
   DemoUserSecretArn:
     Value: !Ref DemoUserSecret
-    
