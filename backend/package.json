@@ -1,0 +1,10 @@
+{
+  "name": "logixpay-api",
+  "version": "1.0.0",
+  "description": "API REST de Liquidación y Trazabilidad de Carga - FinLogix Austral SpA",
+  "main": "server.js",
+  "private": true,
+  "license": "UNLICENSED",
+  "engines": { "node": ">=22" },
+  "scripts": { "start": "node server.js" }
+}
