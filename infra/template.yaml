@@ -1,0 +1,375 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: FinLogix Austral - LogixPay Multi-AZ (VPC, ALB, ASG, IAM, Secrets Manager, S3, CloudTrail)
+
+Parameters:
+  BackendImage:
+    Type: String
+    Description: URI completa de la imagen LogixPay-API en ECR (con tag)
+  FrontendImage:
+    Type: String
+    Description: URI completa de la imagen LogixPortal en ECR (con tag)
+  LatestAmiId:
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Default: /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64
+  InstanceType:
+    Type: String
+    Default: t3.micro
+    AllowedValues: [t3.micro, t3.small]
+  ExistingInstanceProfile:
+    Type: String
+    Default: ''
+    Description: Contingencia AWS Academy. Vacio = crear rol propio. Ej. LabInstanceProfile
+  EnableCloudTrail:
+    Type: String
+    Default: 'true'
+    AllowedValues: ['true', 'false']
+
+Conditions:
+  CreateRole: !Equals [!Ref ExistingInstanceProfile, '']
+  CreateTrail: !Equals [!Ref EnableCloudTrail, 'true']
+
+Resources:
+  # ---------------- RED: VPC 10.20.0.0/16, 2 AZ ----------------
+  Vpc:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: 10.20.0.0/16
+      EnableDnsSupport: true
+      EnableDnsHostnames: true
+      Tags: [{Key: Name, Value: finlogix-vpc}]
+  Igw:
+    Type: AWS::EC2::InternetGateway
+  IgwAttach:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties: {VpcId: !Ref Vpc, InternetGatewayId: !Ref Igw}
+  PublicSubnetA:
+    Type: AWS::EC2::Subnet
+    Properties: {VpcId: !Ref Vpc, CidrBlock: 10.20.1.0/24, AvailabilityZone: !Sub '${AWS::Region}a', MapPublicIpOnLaunch: false}
+  PublicSubnetB:
+    Type: AWS::EC2::Subnet
+    Properties: {VpcId: !Ref Vpc, CidrBlock: 10.20.2.0/24, AvailabilityZone: !Sub '${AWS::Region}b', MapPublicIpOnLaunch: false}
+  PrivateSubnetA:
+    Type: AWS::EC2::Subnet
+    Properties: {VpcId: !Ref Vpc, CidrBlock: 10.20.11.0/24, AvailabilityZone: !Sub '${AWS::Region}a'}
+  PrivateSubnetB:
+    Type: AWS::EC2::Subnet
+    Properties: {VpcId: !Ref Vpc, CidrBlock: 10.20.12.0/24, AvailabilityZone: !Sub '${AWS::Region}b'}
+  PublicRt:
+    Type: AWS::EC2::RouteTable
+    Properties: {VpcId: !Ref Vpc}
+  PublicDefaultRoute:
+    Type: AWS::EC2::Route
+    DependsOn: IgwAttach
+    Properties: {RouteTableId: !Ref PublicRt, DestinationCidrBlock: 0.0.0.0/0, GatewayId: !Ref Igw}
+  PubAAssoc:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties: {SubnetId: !Ref PublicSubnetA, RouteTableId: !Ref PublicRt}
+  PubBAssoc:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties: {SubnetId: !Ref PublicSubnetB, RouteTableId: !Ref PublicRt}
+  NatEip:
+    Type: AWS::EC2::EIP
+    DependsOn: IgwAttach
+    Properties: {Domain: vpc}
+  Nat:
+    Type: AWS::EC2::NatGateway
+    Properties: {AllocationId: !GetAtt NatEip.AllocationId, SubnetId: !Ref PublicSubnetA}
+  PrivateRt:
+    Type: AWS::EC2::RouteTable
+    Properties: {VpcId: !Ref Vpc}
+  PrivateDefaultRoute:
+    Type: AWS::EC2::Route
+    Properties: {RouteTableId: !Ref PrivateRt, DestinationCidrBlock: 0.0.0.0/0, NatGatewayId: !Ref Nat}
+  PrivAAssoc:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties: {SubnetId: !Ref PrivateSubnetA, RouteTableId: !Ref PrivateRt}
+  PrivBAssoc:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties: {SubnetId: !Ref PrivateSubnetB, RouteTableId: !Ref PrivateRt}
+
+  # ---------------- SECURITY GROUPS ENCADENADOS ----------------
+  AppSg:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Nodos de aplicacion - solo trafico desde el SG del ALB
+      VpcId: !Ref Vpc
+      SecurityGroupEgress:
+        - {IpProtocol: tcp, FromPort: 443, ToPort: 443, CidrIp: 0.0.0.0/0, Description: HTTPS saliente via NAT (ECR, Secrets Manager, SSM)}
+  AlbSg:
+    Type: AWS::EC2::SecurityGroup
+    Metadata:
+      checkov:
+        skip:
+          - id: CKV_AWS_260
+            comment: "ALB publico por diseno (puerto 80). HTTPS pendiente por falta de dominio/ACM: riesgo residual R-01"
+    Properties:
+      GroupDescription: ALB publico - HTTP 80 desde Internet
+      VpcId: !Ref Vpc
+      SecurityGroupIngress:
+        - {IpProtocol: tcp, FromPort: 80, ToPort: 80, CidrIp: 0.0.0.0/0, Description: HTTP publico hacia el ALB}
+      SecurityGroupEgress:
+        - {IpProtocol: tcp, FromPort: 8080, ToPort: 8080, DestinationSecurityGroupId: !Ref AppSg, Description: Hacia Frontend}
+        - {IpProtocol: tcp, FromPort: 3000, ToPort: 3000, DestinationSecurityGroupId: !Ref AppSg, Description: Hacia Backend}
+  AppIngressFront:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties: {GroupId: !Ref AppSg, IpProtocol: tcp, FromPort: 8080, ToPort: 8080, SourceSecurityGroupId: !Ref AlbSg, Description: Frontend solo desde ALB}
+  AppIngressBack:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties: {GroupId: !Ref AppSg, IpProtocol: tcp, FromPort: 3000, ToPort: 3000, SourceSecurityGroupId: !Ref AlbSg, Description: Backend solo desde ALB}
+
+  # ---------------- SECRETOS (Secrets Manager, cifrados) ----------------
+  JwtSecret:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Description: Llave de firma JWT de LogixPay-API (generada, no existe en el repositorio)
+      GenerateSecretString: {PasswordLength: 48, ExcludePunctuation: true}
+  DemoUserSecret:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Description: Usuario de demostracion de LogixPay-API (clave generada)
+      GenerateSecretString:
+        SecretStringTemplate: '{"username":"operador"}'
+        GenerateStringKey: password
+        PasswordLength: 24
+        ExcludePunctuation: true
+
+  # ---------------- S3: respaldos/artefactos y auditoria ----------------
+  ArtifactsBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      VersioningConfiguration: {Status: Enabled}
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - {BucketKeyEnabled: true, ServerSideEncryptionByDefault: {SSEAlgorithm: AES256}}
+      PublicAccessBlockConfiguration: {BlockPublicAcls: true, BlockPublicPolicy: true, IgnorePublicAcls: true, RestrictPublicBuckets: true}
+      OwnershipControls: {Rules: [{ObjectOwnership: BucketOwnerEnforced}]}
+  ArtifactsBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref ArtifactsBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: DenegarSinTLS
+            Effect: Deny
+            Principal: '*'
+            Action: 's3:*'
+            Resource: [!GetAtt ArtifactsBucket.Arn, !Sub '${ArtifactsBucket.Arn}/*']
+            Condition: {Bool: {'aws:SecureTransport': 'false'}}
+  AuditBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      VersioningConfiguration: {Status: Enabled}
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - {BucketKeyEnabled: true, ServerSideEncryptionByDefault: {SSEAlgorithm: AES256}}
+      PublicAccessBlockConfiguration: {BlockPublicAcls: true, BlockPublicPolicy: true, IgnorePublicAcls: true, RestrictPublicBuckets: true}
+      OwnershipControls: {Rules: [{ObjectOwnership: BucketOwnerEnforced}]}
+  AuditBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Condition: CreateTrail
+    Properties:
+      Bucket: !Ref AuditBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: CloudTrailAclCheck
+            Effect: Allow
+            Principal: {Service: cloudtrail.amazonaws.com}
+            Action: 's3:GetBucketAcl'
+            Resource: !GetAtt AuditBucket.Arn
+            Condition: {StringEquals: {'aws:SourceArn': !Sub 'arn:${AWS::Partition}:cloudtrail:${AWS::Region}:${AWS::AccountId}:trail/finlogix-trail'}}
+          - Sid: CloudTrailWrite
+            Effect: Allow
+            Principal: {Service: cloudtrail.amazonaws.com}
+            Action: 's3:PutObject'
+            Resource: !Sub '${AuditBucket.Arn}/AWSLogs/${AWS::AccountId}/*'
+            Condition:
+              StringEquals:
+                's3:x-amz-acl': bucket-owner-full-control
+                'aws:SourceArn': !Sub 'arn:${AWS::Partition}:cloudtrail:${AWS::Region}:${AWS::AccountId}:trail/finlogix-trail'
+          - Sid: DenegarSinTLS
+            Effect: Deny
+            Principal: '*'
+            Action: 's3:*'
+            Resource: [!GetAtt AuditBucket.Arn, !Sub '${AuditBucket.Arn}/*']
+            Condition: {Bool: {'aws:SecureTransport': 'false'}}
+  Trail:
+    Type: AWS::CloudTrail::Trail
+    Condition: CreateTrail
+    DependsOn: AuditBucketPolicy
+    Properties:
+      TrailName: finlogix-trail
+      S3BucketName: !Ref AuditBucket
+      IsLogging: true
+      EnableLogFileValidation: true
+      IncludeGlobalServiceEvents: true
+      IsMultiRegionTrail: false
+
+  # ---------------- IAM: minimo privilegio ----------------
+  InstanceRole:
+    Type: AWS::IAM::Role
+    Condition: CreateRole
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - {Effect: Allow, Principal: {Service: ec2.amazonaws.com}, Action: 'sts:AssumeRole'}
+      ManagedPolicyArns: ['arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore']
+      Policies:
+        - PolicyName: finlogix-app-minimo-privilegio
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: LeerSoloSusSecretos
+                Effect: Allow
+                Action: 'secretsmanager:GetSecretValue'
+                Resource: [!Ref JwtSecret, !Ref DemoUserSecret]
+              - Sid: TokenEcr
+                Effect: Allow
+                Action: 'ecr:GetAuthorizationToken'
+                Resource: '*'
+              - Sid: PullImagenesFinlogix
+                Effect: Allow
+                Action: ['ecr:BatchGetImage', 'ecr:GetDownloadUrlForLayer', 'ecr:BatchCheckLayerAvailability']
+                Resource: !Sub 'arn:${AWS::Partition}:ecr:${AWS::Region}:${AWS::AccountId}:repository/finlogix/*'
+              - Sid: RespaldosEnPrefijoBackups
+                Effect: Allow
+                Action: ['s3:PutObject', 's3:GetObject']
+                Resource: !Sub '${ArtifactsBucket.Arn}/backups/*'
+  InstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Condition: CreateRole
+    Properties: {Roles: [!Ref InstanceRole]}
+
+  # ---------------- COMPUTO: Launch Template + Auto Scaling (2 AZ) ----------------
+  LaunchTemplate:
+    Type: AWS::EC2::LaunchTemplate
+    Properties:
+      LaunchTemplateData:
+        ImageId: !Ref LatestAmiId
+        InstanceType: !Ref InstanceType
+        IamInstanceProfile:
+          Name: !If [CreateRole, !Ref InstanceProfile, !Ref ExistingInstanceProfile]
+        SecurityGroupIds: [!Ref AppSg]
+        MetadataOptions: {HttpTokens: required, HttpPutResponseHopLimit: 1, HttpEndpoint: enabled}
+        BlockDeviceMappings:
+          - DeviceName: /dev/xvda
+            Ebs: {VolumeSize: 8, VolumeType: gp3, Encrypted: true, DeleteOnTermination: true}
+        UserData:
+          Fn::Base64: !Sub |
+            #!/bin/bash
+            set -euo pipefail
+            dnf install -y docker
+            systemctl enable --now docker
+            TOKEN=$(curl -s -X PUT http://169.254.169.254/latest/api/token -H 'X-aws-ec2-metadata-token-ttl-seconds: 300')
+            AZ=$(curl -s -H "X-aws-ec2-metadata-token: $TOKEN" http://169.254.169.254/latest/meta-data/placement/availability-zone)
+            REGISTRY=$(echo "${BackendImage}" | cut -d/ -f1)
+            aws ecr get-login-password --region ${AWS::Region} | docker login --username AWS --password-stdin $REGISTRY
+            JWT=$(aws secretsmanager get-secret-value --secret-id ${JwtSecret} --query SecretString --output text --region ${AWS::Region})
+            DEMO=$(aws secretsmanager get-secret-value --secret-id ${DemoUserSecret} --query SecretString --output text --region ${AWS::Region})
+            umask 077
+            printf 'JWT_SECRET=%s\nDEMO_USER_JSON=%s\nAZ=%s\n' "$JWT" "$DEMO" "$AZ" > /run/backend.env
+            docker run -d --name backend --restart unless-stopped --env-file /run/backend.env -p 3000:3000 \
+              --read-only --cap-drop ALL --security-opt no-new-privileges ${BackendImage}
+            docker run -d --name frontend --restart unless-stopped -p 8080:8080 \
+              --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges ${FrontendImage}
+            rm -f /run/backend.env
+        TagSpecifications:
+          - ResourceType: instance
+            Tags: [{Key: Name, Value: finlogix-app-node}]
+  AppAsg:
+    Type: AWS::AutoScaling::AutoScalingGroup
+    DependsOn: PrivateDefaultRoute
+    UpdatePolicy:
+      AutoScalingRollingUpdate: {MinInstancesInService: 1, MaxBatchSize: 1, PauseTime: PT4M}
+    Properties:
+      MinSize: '2'
+      MaxSize: '4'
+      DesiredCapacity: '2'
+      VPCZoneIdentifier: [!Ref PrivateSubnetA, !Ref PrivateSubnetB]
+      LaunchTemplate:
+        LaunchTemplateId: !Ref LaunchTemplate
+        Version: !GetAtt LaunchTemplate.LatestVersionNumber
+      TargetGroupARNs: [!Ref FrontendTg, !Ref BackendTg]
+      HealthCheckType: ELB
+      HealthCheckGracePeriod: 300
+
+  # ---------------- ALB: / -> Frontend, /api/* y /health -> Backend ----------------
+  Alb:
+    Type: AWS::ElasticLoadBalancingV2::LoadBalancer
+    Properties:
+      Scheme: internet-facing
+      Type: application
+      Subnets: [!Ref PublicSubnetA, !Ref PublicSubnetB]
+      SecurityGroups: [!Ref AlbSg]
+      LoadBalancerAttributes:
+        - {Key: routing.http.drop_invalid_header_fields.enabled, Value: 'true'}
+  FrontendTg:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Properties:
+      VpcId: !Ref Vpc
+      Protocol: HTTP
+      Port: 8080
+      TargetType: instance
+      HealthCheckPath: /
+      HealthCheckIntervalSeconds: 10
+      HealthyThresholdCount: 2
+      UnhealthyThresholdCount: 2
+  BackendTg:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Properties:
+      VpcId: !Ref Vpc
+      Protocol: HTTP
+      Port: 3000
+      TargetType: instance
+      HealthCheckPath: /health
+      HealthCheckIntervalSeconds: 10
+      HealthyThresholdCount: 2
+      UnhealthyThresholdCount: 2
+  Listener:
+    Type: AWS::ElasticLoadBalancingV2::Listener
+    Metadata:
+      checkov:
+        skip:
+          - id: CKV_AWS_2
+            comment: "Sin dominio ni certificado ACM en AWS Academy: riesgo residual R-01 y mejora M2"
+          - id: CKV_AWS_103
+            comment: "Idem: TLS 1.2 aplica al listener HTTPS, pendiente en mejora M2"
+    Properties:
+      LoadBalancerArn: !Ref Alb
+      Port: 80
+      Protocol: HTTP
+      DefaultActions: [{Type: forward, TargetGroupArn: !Ref FrontendTg}]
+  ApiRule:
+    Type: AWS::ElasticLoadBalancingV2::ListenerRule
+    Properties:
+      ListenerArn: !Ref Listener
+      Priority: 10
+      Conditions: [{Field: path-pattern, Values: ['/api/*', '/health']}]
+      Actions: [{Type: forward, TargetGroupArn: !Ref BackendTg}]
+
+Outputs:
+  AlbDnsName:
+    Value: !GetAtt Alb.DNSName
+  AsgName:
+    Value: !Ref AppAsg
+  FrontendTgArn:
+    Value: !Ref FrontendTg
+  BackendTgArn:
+    Value: !Ref BackendTg
+  AppSecurityGroupId:
+    Value: !Ref AppSg
+  ArtifactsBucketName:
+    Value: !Ref ArtifactsBucket
+  AuditBucketName:
+    Value: !Ref AuditBucket
+  JwtSecretArn:
+    Value: !Ref JwtSecret
+  DemoUserSecretArn:
+    Value: !Ref DemoUserSecret
+    
