@@ -1,0 +1,191 @@
+name: DevSecOps - LogixPay
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: devsecops-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  AWS_REGION: us-east-1
+  STACK_NAME: finlogix-logixpay
+  ECR_BACKEND_REPO: finlogix/logixpay-api
+  ECR_FRONTEND_REPO: finlogix/logixportal
+  INSTANCE_PROFILE: LabInstanceProfile
+
+jobs:
+  # ======================= GATE 1: Gitleaks =======================
+  gate1-gitleaks:
+    name: Gate 1 - Gitleaks (secretos)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # historial completo: detecta secretos en commits antiguos
+      - name: Instalar y ejecutar Gitleaks
+        run: |
+          curl -sSfL https://github.com/gitleaks/gitleaks/releases/download/v8.21.2/gitleaks_8.21.2_linux_x64.tar.gz | tar -xz gitleaks
+          ./gitleaks detect --source . --redact --verbose --exit-code 1
+
+  # ======================= GATE 2: cfn-lint + Checkov =======================
+  gate2-iac:
+    name: Gate 2 - cfn-lint + Checkov (IaC)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Instalar herramientas
+        run: pip install --quiet cfn-lint checkov
+      - name: cfn-lint
+        run: cfn-lint infra/template.yaml --non-zero-exit-code error
+      - name: Checkov
+        run: checkov -f infra/template.yaml --framework cloudformation --compact
+
+  # ======================= GATE 3: Trivy =======================
+  gate3-trivy:
+    name: Gate 3 - Build + Trivy (imágenes)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build imagen backend
+        run: docker build -t logixpay-api:ci backend
+      - name: Build imagen frontend
+        run: docker build -t logixportal:ci frontend
+
+      - name: Trivy - backend (CRITICAL)
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: logixpay-api:ci
+          severity: CRITICAL
+          ignore-unfixed: true
+          exit-code: '1'
+      - name: Trivy - frontend (CRITICAL)
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: logixportal:ci
+          severity: CRITICAL
+          ignore-unfixed: true
+          exit-code: '1'
+
+      - name: Exportar imágenes escaneadas
+        run: docker save logixpay-api:ci logixportal:ci | gzip > images.tar.gz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: images
+          path: images.tar.gz
+          retention-days: 1
+
+  # ======================= DEPLOY (solo si pasan los 3 gates) =======================
+  deploy:
+    name: Deploy a AWS (ECR + CloudFormation)
+    needs: [gate1-gitleaks, gate2-iac, gate3-trivy]
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: images
+      - name: Cargar imágenes escaneadas
+        run: gunzip -c images.tar.gz | docker load
+
+      # Credenciales temporales de AWS Academy (Learner Lab) guardadas como GitHub Secrets
+      - name: Configurar credenciales AWS
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Login a Amazon ECR
+        id: ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Crear repositorios ECR (si no existen)
+        run: |
+          for repo in "$ECR_BACKEND_REPO" "$ECR_FRONTEND_REPO"; do
+            aws ecr describe-repositories --repository-names "$repo" >/dev/null 2>&1 || \
+            aws ecr create-repository --repository-name "$repo" \
+              --image-tag-mutability IMMUTABLE \
+              --image-scanning-configuration scanOnPush=true \
+              --encryption-configuration encryptionType=AES256
+          done
+
+      - name: Tag y push de imágenes
+        run: |
+          TAG="${GITHUB_SHA::7}-r${GITHUB_RUN_NUMBER}.${GITHUB_RUN_ATTEMPT}"
+          REG="${{ steps.ecr.outputs.registry }}"
+          echo "BACKEND_IMAGE=${REG}/${ECR_BACKEND_REPO}:${TAG}"   >> "$GITHUB_ENV"
+          echo "FRONTEND_IMAGE=${REG}/${ECR_FRONTEND_REPO}:${TAG}" >> "$GITHUB_ENV"
+          docker tag logixpay-api:ci "${REG}/${ECR_BACKEND_REPO}:${TAG}"
+          docker tag logixportal:ci  "${REG}/${ECR_FRONTEND_REPO}:${TAG}"
+          docker push "${REG}/${ECR_BACKEND_REPO}:${TAG}"
+          docker push "${REG}/${ECR_FRONTEND_REPO}:${TAG}"
+
+      - name: Desplegar stack CloudFormation
+        run: |
+          aws cloudformation deploy \
+            --stack-name "$STACK_NAME" \
+            --template-file infra/template.yaml \
+            --capabilities CAPABILITY_IAM \
+            --no-fail-on-empty-changeset \
+            --parameter-overrides \
+              BackendImage="$BACKEND_IMAGE" \
+              FrontendImage="$FRONTEND_IMAGE" \
+              ExistingInstanceProfile="$INSTANCE_PROFILE"
+
+      - name: Salidas del stack
+        run: |
+          aws cloudformation describe-stacks --stack-name "$STACK_NAME" \
+            --query 'Stacks[0].{Estado:StackStatus,Salidas:Outputs}' --output json
+
+      - name: Smoke test vía DNS del ALB
+        run: |
+          out() { aws cloudformation describe-stacks --stack-name "$STACK_NAME" \
+                    --query "Stacks[0].Outputs[?OutputKey=='$1'].OutputValue" --output text; }
+          ALB="$(out AlbDnsName)"
+          echo "ALB: http://$ALB"
+
+          # Espera a que las instancias nuevas queden healthy en el ALB
+          code=000
+          for i in $(seq 1 30); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' "http://$ALB/health" || true)
+            [ "$code" = "200" ] && break
+            echo "Intento $i: /health -> $code"; sleep 15
+          done
+          [ "$code" = "200" ] || { echo "El backend no respondió 200 en /health"; exit 1; }
+
+          echo "--- GET /health";  curl -fsS "http://$ALB/health"; echo
+          echo "--- GET /";        curl -fsS -o /dev/null -w 'HTTP %{http_code}\n' "http://$ALB/"
+
+          # Login real con la clave generada en Secrets Manager (no se imprime)
+          SECRET="$(aws secretsmanager get-secret-value --secret-id "$(out DemoUserSecretArn)" \
+                      --query SecretString --output text)"
+          USER_NAME="$(echo "$SECRET" | jq -r .username)"
+          PASS="$(echo "$SECRET" | jq -r .password)"
+          echo "::add-mask::$PASS"
+          TOKEN="$(curl -fsS -X POST "http://$ALB/api/v1/auth/login" -H 'Content-Type: application/json' \
+                    -d "$(jq -n --arg u "$USER_NAME" --arg p "$PASS" '{username:$u,password:$p}')" | jq -r .token)"
+          echo "::add-mask::$TOKEN"
+
+          echo "--- GET /api/v1/liquidaciones (con token)"
+          curl -fsS -H "Authorization: Bearer $TOKEN" "http://$ALB/api/v1/liquidaciones" | jq '{empresa,nodoAz,total}'
+
+          echo "--- GET /api/v1/liquidaciones (sin token, debe ser 401)"
+          code=$(curl -s -o /dev/null -w '%{http_code}' "http://$ALB/api/v1/liquidaciones")
+          echo "HTTP $code"; [ "$code" = "401" ]
+          
