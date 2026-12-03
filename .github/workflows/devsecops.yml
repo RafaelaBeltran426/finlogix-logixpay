@@ -64,14 +64,14 @@ jobs:
         run: docker build -t logixportal:ci frontend
 
       - name: Trivy - backend (CRITICAL)
-        uses: aquasecurity/trivy-action@0.28.0
+        uses: aquasecurity/trivy-action@master
         with:
           image-ref: logixpay-api:ci
           severity: CRITICAL
           ignore-unfixed: true
           exit-code: '1'
       - name: Trivy - frontend (CRITICAL)
-        uses: aquasecurity/trivy-action@0.28.0
+        uses: aquasecurity/trivy-action@master
         with:
           image-ref: logixportal:ci
           severity: CRITICAL
@@ -188,4 +188,3 @@ jobs:
           echo "--- GET /api/v1/liquidaciones (sin token, debe ser 401)"
           code=$(curl -s -o /dev/null -w '%{http_code}' "http://$ALB/api/v1/liquidaciones")
           echo "HTTP $code"; [ "$code" = "401" ]
-          
