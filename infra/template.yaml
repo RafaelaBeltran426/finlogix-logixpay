@@ -93,8 +93,15 @@ Resources:
     Properties:
       GroupDescription: Nodos de aplicacion - solo trafico desde el SG del ALB
       VpcId: !Ref Vpc
-      SecurityGroupEgress:
-        - {IpProtocol: tcp, FromPort: 443, ToPort: 443, CidrIp: 0.0.0.0/0}
+  AppEgressHttps:
+    Type: AWS::EC2::SecurityGroupEgress
+    Properties:
+      GroupId: !Ref AppSg
+      IpProtocol: tcp
+      FromPort: 443
+      ToPort: 443
+      CidrIp: 0.0.0.0/0
+      Description: HTTPS saliente via NAT hacia ECR, Secrets Manager y SSM
   AlbSg:
     Type: AWS::EC2::SecurityGroup
     Metadata:
@@ -120,11 +127,21 @@ Resources:
   # ---------------- SECRETOS (Secrets Manager, cifrados) ----------------
   JwtSecret:
     Type: AWS::SecretsManager::Secret
+    Metadata:
+      checkov:
+        skip:
+          - id: CKV_AWS_149
+            comment: "Cifrado con AWS managed key (aws/secretsmanager): creacion de KMS CMK restringida en AWS Academy"
     Properties:
       Description: Llave de firma JWT de LogixPay-API (generada, no existe en el repositorio)
       GenerateSecretString: {PasswordLength: 48, ExcludePunctuation: true}
   DemoUserSecret:
     Type: AWS::SecretsManager::Secret
+    Metadata:
+      checkov:
+        skip:
+          - id: CKV_AWS_149
+            comment: "Cifrado con AWS managed key (aws/secretsmanager): creacion de KMS CMK restringida en AWS Academy"
     Properties:
       Description: Usuario de demostracion de LogixPay-API (clave generada)
       GenerateSecretString:
@@ -138,6 +155,11 @@ Resources:
     Type: AWS::S3::Bucket
     DeletionPolicy: Retain
     UpdateReplacePolicy: Retain
+    Metadata:
+      checkov:
+        skip:
+          - id: CKV_AWS_18
+            comment: "Auditoria de plano de control cubierta por CloudTrail; access logging omitido en entorno laboratorio"
     Properties:
       VersioningConfiguration: {Status: Enabled}
       BucketEncryption:
@@ -162,6 +184,11 @@ Resources:
     Type: AWS::S3::Bucket
     DeletionPolicy: Retain
     UpdateReplacePolicy: Retain
+    Metadata:
+      checkov:
+        skip:
+          - id: CKV_AWS_18
+            comment: "Bucket destino de logs de CloudTrail con validacion de integridad; access logging redundante omitido"
     Properties:
       VersioningConfiguration: {Status: Enabled}
       BucketEncryption:
@@ -202,13 +229,18 @@ Resources:
     Type: AWS::CloudTrail::Trail
     Condition: CreateTrail
     DependsOn: AuditBucketPolicy
+    Metadata:
+      checkov:
+        skip:
+          - id: CKV_AWS_35
+            comment: "Logs cifrados en S3 con AES-256 (SSE-S3) y LogFileValidation activo; KMS CMK restringido en AWS Academy"
     Properties:
       TrailName: finlogix-trail
       S3BucketName: !Ref AuditBucket
       IsLogging: true
       EnableLogFileValidation: true
       IncludeGlobalServiceEvents: true
-      IsMultiRegionTrail: false
+      IsMultiRegionTrail: true
 
   # ---------------- IAM: minimo privilegio ----------------
   InstanceRole:
@@ -302,6 +334,11 @@ Resources:
   # ---------------- ALB: / -> Frontend, /api/* y /health -> Backend ----------------
   Alb:
     Type: AWS::ElasticLoadBalancingV2::LoadBalancer
+    Metadata:
+      checkov:
+        skip:
+          - id: CKV_AWS_91
+            comment: "Access logs de ALB en S3 omitidos para evitar bucket adicional en AWS Academy; trazabilidad via CloudTrail"
     Properties:
       Scheme: internet-facing
       Type: application
