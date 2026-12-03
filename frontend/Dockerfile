@@ -1,3 +1,5 @@
+RUN apk update && apk upgrade --no-cache
+
 # Nginx oficial "unprivileged": corre como uid 101 (no-root) y escucha en 8080
 FROM nginxinc/nginx-unprivileged:1.28-alpine-slim
 
